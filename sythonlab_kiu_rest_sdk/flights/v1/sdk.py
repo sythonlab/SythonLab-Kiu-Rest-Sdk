@@ -1,7 +1,7 @@
 import logging
 import os
 from datetime import date, datetime, timezone
-from typing import Optional, Dict, Any, Callable, List, Mapping
+from typing import Optional, Dict, Any, Callable, List, Mapping, Sequence
 from uuid import uuid4
 
 import requests
@@ -22,6 +22,7 @@ class KiuFlightSDK:
     agent_id: Optional[str] = None
     country_code: Optional[str] = None
     currency: Optional[str] = None
+    id_tracking: Optional[str] = None
 
     def __init__(
             self,
@@ -32,6 +33,7 @@ class KiuFlightSDK:
             agent_id: Optional[str] = None,
             country_code: Optional[str] = None,
             currency: Optional[str] = None,
+            id_tracking: Optional[str] = None,
             url_base: Optional[str] = None,
             debug: Optional[bool] = False,
     ):
@@ -43,6 +45,8 @@ class KiuFlightSDK:
         self.agent_id = agent_id or os.getenv("KIU_AGENT_ID", None)
         self.country_code = country_code or os.getenv("KIU_COUNTRY_CODE", None)
         self.currency = currency or os.getenv("KIU_CURRENCY", None)
+        # Optional: sent in every request (kiu_internals.id_tracking) to follow them on the side of KIU
+        self.id_tracking = id_tracking or os.getenv("KIU_ID_TRACKING", None)
 
     @property
     def headers(self) -> Mapping[str, str]:
@@ -77,8 +81,7 @@ class KiuFlightSDK:
     ):
         """Make an HTTP request to the specified URL with the given payload and headers."""
 
-        if not payload:
-            payload = {}
+        payload = self.tracked(payload or {}, request_id, kind)
 
         start = datetime.now(timezone.utc)
 
@@ -148,6 +151,19 @@ class KiuFlightSDK:
 
         return status_code, data
 
+    def tracked(self, payload: Dict[str, Any], request_id: str, kind: Optional[FlightResultKind] = None) -> Dict[str, Any]:
+        """
+        The payload with what KIU asks to follow a request: the date and time (UTC), an echo_token (the request_id, which
+        KIU answers back) and, when the SDK has one, the id_tracking. What the payload already has is kept. The schema of
+        the quote does not take the date and time.
+        """
+        head = {"echo_token": request_id}
+        if kind != FlightResultKind.ITINERARY_QUOTE:
+            head = {"date_time": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"), **head}
+        if self.id_tracking:
+            head["kiu_internals"] = {"id_tracking": self.id_tracking}
+        return {**head, **payload}
+
     @property
     def pos(self):
         return {
@@ -179,9 +195,12 @@ class KiuFlightSDK:
             *,
             on_complete: Optional[Callable] = None,
             direct_flights_only: Optional[bool] = False,
+            carrier_codes: Optional[Sequence[str]] = None,
             show_response: bool = False,
             timeout: Optional[int] = 100
     ):
+        # KIU reads the carriers as one text with their IATA codes separated by commas: only their flights are returned
+        carriers = {"carrier_code": ",".join(carrier_codes)} if carrier_codes else {}
         payload = {
             "point_of_sale": self.pos,
             "flight_search_criteria": {
@@ -198,7 +217,8 @@ class KiuFlightSDK:
                         "extra_search_criteria": {
                             "show_summary_rbd": True,
                             # KIU reads it as text: a JSON true fails ("'bool' object has no attribute 'lower'")
-                            "direct_flights_only": "true" if direct_flights_only else "false"
+                            "direct_flights_only": "true" if direct_flights_only else "false",
+                            **carriers
                         }
                     }
                     for i, item in enumerate(itinerary)
@@ -207,7 +227,7 @@ class KiuFlightSDK:
         }
 
         return self.request(
-            request_id=str(uuid4()),
+            request_id=uuid4().hex,
             payload=payload,
             on_complete=on_complete,
             show_response=show_response,
@@ -227,7 +247,7 @@ class KiuFlightSDK:
             show_response: bool = False,
             timeout: Optional[int] = 100
     ):
-        request_id = str(uuid4())
+        request_id = uuid4().hex
 
         payload = {
             "date_time": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
@@ -283,7 +303,7 @@ class KiuFlightSDK:
             show_response: bool = False,
             timeout: Optional[int] = 100
     ):
-        request_id = str(uuid4())
+        request_id = uuid4().hex
 
         payload = {
             "echo_token": echo_token or request_id,
@@ -332,7 +352,7 @@ class KiuFlightSDK:
             show_response: bool = False,
             timeout: Optional[int] = 100
     ):
-        request_id = str(uuid4())
+        request_id = uuid4().hex
 
         contact_information = {
             "phone_list": [
@@ -456,7 +476,7 @@ class KiuFlightSDK:
             timeout: Optional[int] = 100
     ):
         """Issues the tickets of a reservation: record_locator_version is the one of its last change."""
-        request_id = str(uuid4())
+        request_id = uuid4().hex
 
         payload = {
             "date_time": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
@@ -494,7 +514,7 @@ class KiuFlightSDK:
     ):
         """The reservation as it is now in KIU: its passengers, flights, prices, tickets and version."""
         return self.request(
-            request_id=str(uuid4()),
+            request_id=uuid4().hex,
             payload={
                 "point_of_sale": self.pos,
                 "record_locator": record_locator,
@@ -517,7 +537,7 @@ class KiuFlightSDK:
             timeout: Optional[int] = 100
     ):
         """Voids tickets of a reservation: record_locator_version is the one of its last change."""
-        request_id = str(uuid4())
+        request_id = uuid4().hex
 
         return self.request(
             request_id=request_id,
@@ -550,7 +570,7 @@ class KiuFlightSDK:
             timeout: Optional[int] = 100
     ):
         """Cancels the flights of a reservation: record_locator_version is the one of its last change."""
-        request_id = str(uuid4())
+        request_id = uuid4().hex
 
         payload = {
             "point_of_sale": self.pos,
